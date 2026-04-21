@@ -28,6 +28,7 @@
 package cc // import "modernc.org/cc/v4"
 
 import (
+	stdErrors "errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -93,16 +94,20 @@ typedef __PTRDIFF_TYPE__ __predefined_ptrdiff_t;
 #define __builtin_huge_vall(x) __builtin_huge_val(x)
 #endif
 
+__SIZE_TYPE__ __builtin_object_size(void *p, int i);
 __SIZE_TYPE__ __builtin_strcspn(const char *s, const char *reject);
 __SIZE_TYPE__ __builtin_strlen(const char *s);
 __SIZE_TYPE__ __builtin_strspn(const char *s, const char *accept);
 __UINT16_TYPE__ __builtin_bswap16 (__UINT16_TYPE__ x);
 __UINT32_TYPE__ __builtin_bswap32 (__UINT32_TYPE__ x);
 __UINT64_TYPE__ __builtin_bswap64 (__UINT64_TYPE__ x);
+char *__builtin___strcpy_chk(char *dest, const char *src, __SIZE_TYPE__ n);
 char *__builtin_strcasestr(const char *haystack, const char *needle);
 char *__builtin_strcat(char *dest, const char *src);
+char *__builtin_strcat_chk(char *dest, const char *src, __SIZE_TYPE__ n);
 char *__builtin_strchr(const char *s, int c);
 char *__builtin_strcpy(char *dest, const char *src);
+char *__builtin_strcpy_chk(char *dest, const char *src, __SIZE_TYPE__ n);
 char *__builtin_strncat(char *dest, const char *src, __SIZE_TYPE__ n);
 char *__builtin_strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 char *__builtin_strpbrk(const char *s, const char *accept);
@@ -293,10 +298,6 @@ var (
 	traceFails bool
 )
 
-func init() { //TODO- DBG
-
-}
-
 // NewConfig returns the system C compiler configuration, or an error, if
 // any. The function will look for the compiler first in the environment
 // variable CC, then it'll try other options. Usually that means looking for
@@ -428,6 +429,49 @@ func (c *Config) AdjustLongDouble() error {
 	return nil
 }
 
+func fixArgs(args *[]string, msg string) (r bool) {
+	tag := "unknown argument"
+	a := strings.Split(strings.TrimSpace(msg), "\n")
+	var m map[string]struct{}
+	for _, v := range a {
+		x := strings.Index(v, tag)
+		if x < 0 {
+			continue
+		}
+
+		v = v[x+len(tag):]
+		v = strings.TrimPrefix(v, ":")
+		v = strings.TrimSpace(v)
+		if !strings.HasPrefix(v, "'") {
+			continue
+		}
+
+		v = v[1:]
+		if x = strings.Index(v, "'"); x > 0 {
+			v = v[:x]
+			if m == nil {
+				m = map[string]struct{}{}
+			}
+			m[v] = struct{}{}
+		}
+	}
+	if len(m) == 0 {
+		return false
+	}
+
+	a = a[:0]
+	for _, v := range *args {
+		if _, ok := m[v]; ok {
+			r = true
+			continue
+		}
+
+		a = append(a, v)
+	}
+	*args = a
+	return true
+}
+
 func newConfig(opts []string) (cc, predefined string, includePaths, sysIncludePaths []string, keywords map[string]rune, err error) {
 	if Dmesgs {
 		Dmesg("newConfig(%v)", opts)
@@ -500,11 +544,16 @@ func newConfig(opts []string) (cc, predefined string, includePaths, sysIncludePa
 			continue
 		}
 
+	again:
 		args := append(opts, "-dM", "-E", "-")
 		cmd := exec.Command(cc, args...)
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		pre, err := cmd.CombinedOutput()
 		if err != nil {
+			if fixArgs(&opts, string(pre)) {
+				goto again
+			}
+
 			if Dmesgs {
 				Dmesg("cc: %s %v ----\n%s\n----: %v", cc, args, pre, err)
 			}
@@ -616,6 +665,11 @@ type Config struct {
 	Header bool
 	// GCC compatibility: enums with no negative values will have unsigned type.
 	UnsignedEnums bool
+	// Do not report negative shift amounts as errors. Appears for example in
+	// FFmpeg libavcodec/vp9dsp_template.c:1750:1:
+	IgnoreNegativeShiftAmounts bool
+	// Ignore _Static_assert
+	IgnoreStaticAssert bool
 
 	doNotInjectFunc        bool // testing
 	fakeIncludes           bool // testing
@@ -623,6 +677,10 @@ type Config struct {
 	noBuiltin              bool // -fno-builtin
 	noPredefinedDeclarator bool // testing
 }
+
+// SkipSource can be returned from PragmaHandler to stop processing the rest of the current source file.
+// This is useful for client-side implementations of pragmas such as '#pragma once'.
+var SkipSource = stdErrors.New("skip source")
 
 type errors []string
 

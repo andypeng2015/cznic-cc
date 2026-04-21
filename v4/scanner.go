@@ -684,9 +684,11 @@ func (s *scanner) universalCharacterName() bool {
 	// '\\' already consumed
 	switch s.rune() {
 	case 'u':
+		s.shift()
 		s.hexQuad()
 		return true
 	case 'U':
+		s.shift()
 		if s.hexQuad() {
 			s.hexQuad()
 		}
@@ -791,9 +793,11 @@ func (s *scanner) newToken(c rune) Token {
 	case s.joinedLines:
 		s.joinedLines = false
 		tok := newToken(s.s, c, s.sep, s.src, s.off-s.src)
+		sep := bytes.ReplaceAll(tok.Sep(), []byte("\\\n"), nil)
+		src := bytes.ReplaceAll(tok.Src(), []byte("\\\n"), nil)
 		tok.Set(
-			bytes.ReplaceAll(tok.Sep(), []byte("\\\n"), nil),
-			bytes.ReplaceAll(tok.Src(), []byte("\\\n"), nil),
+			bytes.ReplaceAll(sep, []byte("\\\r\n"), nil),
+			bytes.ReplaceAll(src, []byte("\\\r\n"), nil),
 		)
 		return tok
 	default:
@@ -818,7 +822,7 @@ func (s *scanner) ppnumber() Token {
 			switch {
 			case c >= '0' && c <= '9':
 				s.shift()
-			case unicode.IsLetter(c):
+			case unicode.IsLetter(c) || c == '_':
 				s.shift()
 			default:
 				return s.newToken(rune(PPNUMBER))

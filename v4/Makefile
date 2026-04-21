@@ -45,7 +45,7 @@ cpu:
 
 edit:
 	@touch log
-	@if [ -f "Session.vim" ]; then gvim -S & else gvim -p Makefile cc.go & fi
+	@if [ -f "Session.vim" ]; then gvim -S & else gvim -p Makefile go.mod builder.json all_test.go cc.go & fi
 
 editor: # ast.go
 	gofmt -l -s -w *.go
@@ -74,4 +74,4 @@ tmp:
 	grep -a 'TOTAL\|PASS' log || true
 
 test:
-	go test -v -timeout 4h -short 2>&1 | tee log-test
+	go test -v -timeout 4h -failfast -short 2>&1 | tee log-test

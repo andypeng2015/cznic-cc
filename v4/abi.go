@@ -279,7 +279,6 @@ var (
 			Double:     {8, 8, 8},
 			Enum:       {4, 4, 4},
 			Float:      {4, 4, 4},
-			Float16:    {2, 2, 2},
 			Int128:     {16, 16, 16},
 			Int:        {4, 4, 4},
 			Long:       {8, 8, 8},
@@ -295,13 +294,13 @@ var (
 			ULongLong:  {8, 8, 8},
 			UShort:     {2, 2, 2},
 			Void:       {1, 1, 1},
+			Float16:    {2, 2, 2},
 		},
 		{"darwin", "arm64"}: {
 			Bool:       {1, 1, 1},
 			Char:       {1, 1, 1},
 			Double:     {8, 8, 8},
 			Enum:       {4, 4, 4},
-			Float16:    {2, 2, 2},
 			Float:      {4, 4, 4},
 			Int128:     {16, 16, 16},
 			Int:        {4, 4, 4},
@@ -318,6 +317,7 @@ var (
 			ULongLong:  {8, 8, 8},
 			UShort:     {2, 2, 2},
 			Void:       {1, 1, 1},
+			Float16:    {2, 2, 2},
 		},
 		// gcc (SUSE Linux) 7.5.0
 		{"linux", "s390x"}: {

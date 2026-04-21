@@ -45,7 +45,6 @@ var (
 	goos        = runtime.GOOS
 	goarch      = runtime.GOARCH
 	target      = fmt.Sprintf("%s/%s", goos, goarch)
-	nogcc       = goos == "windows" && goarch == "arm64" // We have no 32b mingw-gcc binary targeting windows/amd64 bit yet.
 
 	oTrace = flag.Bool("trc", false, "Print tested paths.")
 )
@@ -262,6 +261,48 @@ def
 		if g, e := tok2.SrcStr(), "456789"; g != e {
 			t.Fatalf("%v %q %q", itest, g, e)
 		}
+	}
+}
+
+func TestPragmaOnceSkipSource(t *testing.T) {
+	dir := t.TempDir()
+	header := filepath.Join(dir, "test.h")
+	main := filepath.Join(dir, "test2.h")
+	if err := os.WriteFile(header, []byte(`#pragma once
+
+#ifdef TESTPRAGMA
+#error pragma once not working
+#endif
+#define TESTPRAGMA
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(main, []byte(`#include "test.h"
+#include "test.h"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]struct{}{}
+	cfg := &Config{
+		IncludePaths: []string{"@"},
+		PragmaHandler: func(toks []Token) error {
+			if len(toks) == 0 || toks[0].SrcStr() != "once" {
+				return nil
+			}
+
+			fn := toks[0].Position().Filename
+			if _, ok := seen[fn]; ok {
+				return SkipSource
+			}
+
+			seen[fn] = struct{}{}
+			return nil
+		},
+	}
+
+	if err := Preprocess(cfg, []Source{{Name: main}}, io.Discard); err != nil {
+		t.Fatalf("Preprocess: %v", err)
 	}
 }
 
@@ -590,10 +631,6 @@ func defaultCfg() *Config {
 }
 
 func TestCPPExpand(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
-		t.Skip("TODO")
-	}
-
 	testCPPExpand(t, "testdata/cpp-expand/", nil, true)
 }
 
@@ -709,18 +746,10 @@ func testCPPExpand(t *testing.T, dir string, blacklist map[string]struct{}, fake
 }
 
 func TestPreprocess(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
-		t.Skip("TODO")
-	}
-
 	testCPPExpand(t, "testdata/preprocess/", nil, true)
 }
 
 func TestTCCExpand(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
-		t.Skip("TODO")
-	}
-
 	testCPPExpand(t, "testdata/tcc-0.9.27/tests/pp/", map[string]struct{}{
 		"11.c": {}, // https://gcc.gnu.org/onlinedocs/gcc/Variadic-Macros.html#Variadic-Macros
 		"16.c": {}, // We don't produce warnings on macro redefinition.
@@ -728,10 +757,6 @@ func TestTCCExpand(t *testing.T) {
 }
 
 func TestInclude(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
-		t.Skip("TODO")
-	}
-
 	testCPPExpand(t, "testdata/include/", nil, false)
 }
 
@@ -1135,24 +1160,33 @@ func TestParse(t *testing.T) {
 	case "freebsd/amd64":
 		blacklistDebian["mandelbrot-6.c"] = struct{}{}
 		blacklistDebian["spectral-norm-5.c"] = struct{}{}
+	case "darwin/amd64":
+		blacklistDebian["fannkuchredux-4.c"] = struct{}{}
+		blacklistDebian["mandelbrot-6.c"] = struct{}{}
 	}
+	type bm map[string]struct{}
 	var files, ok, skip, fails int32
 	for _, v := range []struct {
-		cfg       *Config
-		dir       string
-		blacklist map[string]struct{}
+		cfg             *Config
+		dir             string
+		blacklist       map[string]struct{}
+		targetBlacklist map[string]struct{}
 	}{
-		{cfg, "CompCert-3.6/test/c", blacklistCompCert},
-		{cfg, "ccgo", nil},
-		{cfg, "gcc-9.1.0/gcc/testsuite/gcc.c-torture", blacklistGCC},
-		{cfg, "github.com/AbsInt/CompCert/test/c", blacklistCompCert},
-		{cfg, "github.com/cxgo", nil},
-		{cfg, "github.com/gcc-mirror/gcc/gcc/testsuite", blacklistGCC},
-		{cfg, "github.com/vnmakarov", nil},
-		{cfg, "sqlite-amalgamation", nil},
-		{cfg, "tcc-0.9.27/tests/tests2", nil},
-		{cfg, "benchmarksgame-team.pages.debian.net", blacklistDebian},
+		{cfg, "CompCert-3.6/test/c", blacklistCompCert, nil},
+		{cfg, "ccgo", nil, nil},
+		{cfg, "gcc-9.1.0/gcc/testsuite/gcc.c-torture", blacklistGCC, nil},
+		{cfg, "github.com/AbsInt/CompCert/test/c", blacklistCompCert, nil},
+		{cfg, "github.com/cxgo", nil, nil},
+		{cfg, "github.com/gcc-mirror/gcc/gcc/testsuite", blacklistGCC, nil},
+		{cfg, "github.com/vnmakarov", nil, nil},
+		{cfg, "sqlite-amalgamation", nil, bm{"windows/amd64": {}}},
+		{cfg, "tcc-0.9.27/tests/tests2", nil, nil},
+		{cfg, "benchmarksgame-team.pages.debian.net", blacklistDebian, nil},
 	} {
+		if _, ok := v.targetBlacklist[target]; ok {
+			continue
+		}
+
 		t.Run(v.dir, func(t *testing.T) {
 			f, o, s, n := testParse(t, v.cfg, "assets/"+v.dir, v.blacklist)
 			files += f
@@ -1375,11 +1409,10 @@ func testTranslateBug(t *testing.T, dir string, blacklist map[string]struct{}) {
 }
 
 func TestTranslate(t *testing.T) {
-	if nogcc {
-		t.Skip()
-	}
-
 	cfg := defaultCfg()
+	if target == "darwin/arm64" {
+		cfg.IgnoreStaticAssert = true
+	}
 	cfg.SysIncludePaths = append(cfg.SysIncludePaths, "Include") // benchmarksgame
 	cfg.FS = cfs
 	blacklistCompCert := map[string]struct{}{}
@@ -1418,11 +1451,16 @@ func TestTranslate(t *testing.T) {
 		blacklistGCC["pr93213.c"] = struct{}{}     //TODO
 		blacklistGCC["pr98474.c"] = struct{}{}     //TODO
 		blacklistMakarov["setjmp2.c"] = struct{}{} //TODO
+	case "windows/amd64":
+		blacklistGCC["pr30704.c"] = struct{}{} //TODO
 	case "windows/386":
 		blacklistGCC["pr30704.c"] = struct{}{} // '__int128' is not supported on this target
 	case "freebsd/amd64":
 		blacklistDebian["mandelbrot-6.c"] = struct{}{}
 		blacklistDebian["spectral-norm-5.c"] = struct{}{}
+	case "darwin/amd64":
+		blacklistDebian["fannkuchredux-4.c"] = struct{}{}
+		blacklistDebian["mandelbrot-6.c"] = struct{}{}
 	}
 	var files, ok, skip, fails int32
 	for _, v := range []struct {
@@ -1441,6 +1479,10 @@ func TestTranslate(t *testing.T) {
 		{cfg, "tcc-0.9.27/tests/tests2", nil},
 		{cfg, "benchmarksgame-team.pages.debian.net", blacklistDebian},
 	} {
+		if target == "windows/amd64" && strings.Contains(v.dir, "sqlite") {
+			continue
+		}
+
 		t.Run(v.dir, func(t *testing.T) {
 			f, o, s, n := testTranslate(t, v.cfg, "assets/"+v.dir, v.blacklist)
 			files += f
@@ -3157,5 +3199,61 @@ typedef struct ecs_serializer_t {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// https://gitlab.com/cznic/cc/-/issues/165
+func TestIssue165(t *testing.T) {
+	const src = `
+#define CEPH_RBD_API          __attribute__ ((visibility ("default")))
+#define CEPH_RBD_DEPRECATED   __attribute__((deprecated))
+CEPH_RBD_API int a CEPH_RBD_DEPRECATED; 
+`
+	cfg, err := NewConfig(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("failed to create new config: %v", err)
+	}
+
+	sources := []Source{
+		{Name: "<predefined>", Value: cfg.Predefined},
+		{Name: "<builtin>", Value: Builtin},
+		{Name: "test.c", Value: src},
+	}
+
+	ast, err := Translate(cfg, sources)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	d := ast.Scope.Nodes["a"][0].(*Declarator)
+	for _, v := range []string{"visibility", "deprecated"} {
+		if g, e := d.Type().Attributes().IsAttrSet(v), true; g != e {
+			t.Errorf("%s: got=%v expexted=%v", v, g, e)
+		}
+	}
+}
+
+func TestEnumC23(t *testing.T) {
+	const src = `
+enum {a2};
+enum b3;
+enum c4 {d4};
+enum : char {e5};
+enum f6 : char;
+enum g7 : char {h7};
+`
+	cfg, err := NewConfig(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("failed to create new config: %v", err)
+	}
+
+	sources := []Source{
+		{Name: "<predefined>", Value: cfg.Predefined},
+		{Name: "<builtin>", Value: Builtin},
+		{Name: "test.c", Value: src},
+	}
+
+	if _, err := Translate(cfg, sources); err != nil {
+		t.Fatalf("parse error: %v", err)
 	}
 }

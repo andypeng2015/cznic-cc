@@ -452,6 +452,14 @@ func convert(v Value, t Type) (r Value) {
 	case Void:
 		return VoidValue{}
 	}
+	switch x := v.(type) {
+	case Float64Value:
+		switch t.Kind() {
+		case Double:
+			return x
+		}
+	}
+
 	return Unknown
 }
 
@@ -1203,6 +1211,10 @@ func (n *Declaration) check(c *ctx) {
 //
 //	"_Static_assert" '(' ConstantExpression ',' STRINGLITERAL ')'
 func (n *StaticAssertDeclaration) check(c *ctx) {
+	if c.cfg.IgnoreStaticAssert {
+		return
+	}
+
 	n.ConstantExpression.check(c, decay)
 	if !isNonzero(n.ConstantExpression.Value()) {
 		s := stringConst(func(msg string, args ...interface{}) {
@@ -2410,7 +2422,7 @@ func (n *DeclarationSpecifiers) check(c *ctx, isExtern, isStatic, isAtomic, isTh
 	defer func(n *DeclarationSpecifiers) {
 		if r == nil || r == Invalid {
 			//panic(todo("%v: %v %v", n.Position(), ts, TypeString(r)))
-			c.errors.add(errorf("TODO %T missed/failed type check: %v", n, ts))
+			c.errors.add(errorf("%v: TODO %T missed/failed type check: %v", n.Position(), n, ts))
 			return
 		}
 
@@ -2915,9 +2927,16 @@ func (n *EnumSpecifier) check(c *ctx) (r Type) {
 		}
 	}()
 
+	var ts Type
+	if n.EnumTypeSpecifier != nil {
+		var isAtomic, isConst, isVolatile, isRestrict bool
+		var alignas int
+		ts = n.EnumTypeSpecifier.SpecifierQualifierList.check(c, &isAtomic, &isConst, &isVolatile, &isRestrict, &alignas)
+	}
+
 	tag := n.Token2
 	switch n.Case {
-	case EnumSpecifierDef: // "enum" IDENTIFIER '{' EnumeratorList ',' '}'
+	case EnumSpecifierDef: // "enum" IDENTIFIER EnumTypeSpecifier '{' EnumeratorList ',' '}'
 		var t Type
 		var iota, min int64
 		var max uint64
@@ -2976,6 +2995,9 @@ func (n *EnumSpecifier) check(c *ctx) (r Type) {
 				}
 			}
 		}
+		if ts != nil {
+			t = ts
+		}
 		for _, v := range list {
 			v.typ = t
 		}
@@ -2987,8 +3009,10 @@ func (n *EnumSpecifier) check(c *ctx) (r Type) {
 		if x := n.LexicalScope().enum(n.Token2); x != nil {
 			switch {
 			case x.typ == nil:
-				t := c.newEnumType(n.LexicalScope(), tag, nil, nil)
-				t.forward = x
+				t := c.newEnumType(n.LexicalScope(), tag, ts, nil)
+				if ts == nil {
+					t.forward = x
+				}
 				n.typ = t
 			default:
 				n.typ = x.typ
@@ -2996,7 +3020,7 @@ func (n *EnumSpecifier) check(c *ctx) (r Type) {
 			break
 		}
 
-		t := c.newEnumType(n.LexicalScope(), tag, nil, nil)
+		t := c.newEnumType(n.LexicalScope(), tag, ts, nil)
 		t.isIncomplete0 = true
 		n.typ = t
 		c.ast.Scope.declare(&c.errors, tag.SrcStr(), n)
@@ -4069,7 +4093,7 @@ func (n *EqualityExpression) check(c *ctx, mode flags) (r Type) {
 
 			n.typ = c.intT
 		default:
-			c.errors.add(errorf("%v: invalid operands: %v and %v", n.Token.Position(), a, b))
+			c.errors.add(errorf("%v: invalid operands: %s (%v) and %s (%v)", n.Token.Position(), NodeSource(n.EqualityExpression), a, NodeSource(n.RelationalExpression), b))
 		}
 		n.setPure(n.EqualityExpression.Pure() && n.RelationalExpression.Pure())
 	default:
@@ -4592,7 +4616,7 @@ func (c *ctx) takeAddr(n Node) {
 			c.errors.add(errorf("internal error: %v", x.Case))
 		}
 	default:
-		c.errors.add(errorf("internal error: %T", x))
+		c.errors.add(errorf("%v: %s: internal error: %T", n.Position(), NodeSource(n), x))
 	}
 }
 
