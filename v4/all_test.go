@@ -3254,6 +3254,6 @@ enum g7 : char {h7};
 	}
 
 	if _, err := Translate(cfg, sources); err != nil {
-		t.Fatalf("parse error: %v", err)
+		t.Fatalf("translate error: %v", err)
 	}
 }
